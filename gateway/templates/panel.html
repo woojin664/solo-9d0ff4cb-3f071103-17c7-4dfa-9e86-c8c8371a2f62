@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理入口试改台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">↻</span>
+      <div>
+        <h1>管理入口试改台</h1>
+        <p class="subtitle">本地网关 · 单笔试改 · 限时确认 · 失败自动回退</p>
+      </div>
+    </div>
+    <div class="topbar-state" id="topbar-state">
+      <span class="pill pill-idle" id="global-state">加载中…</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card overview">
+      <h2>当前生效目标</h2>
+      <dl class="kv">
+        <div>
+          <dt>管理入口（已保存）</dt>
+          <dd><code id="confirmed-mgmt">—</code></dd>
+        </div>
+        <div>
+          <dt>管理入口（实际生效）</dt>
+          <dd><code id="effective-mgmt">—</code> <span class="tag" id="effective-tag"></span></dd>
+        </div>
+        <div>
+          <dt>业务入口（已保存）</dt>
+          <dd><code id="business-target">—</code></dd>
+        </div>
+      </dl>
+      <p class="hint">
+        试改期间管理入口临时指向候选目标，但不会写入配置库；超时、取消或进程重启都会恢复为“已保存”的目标。
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>发起试改</h2>
+      <form id="trial-form" class="stack">
+        <label class="field">
+          <span>试换管理入口的目标</span>
+          <input type="url" id="candidate-input" name="candidate"
+                 placeholder="http://mock-normal:8080" required
+                 autocomplete="off" spellcheck="false">
+        </label>
+        <div class="presets" id="presets"></div>
+        <label class="field field-short">
+          <span>确认时限（秒）</span>
+          <input type="number" id="deadline-input" name="deadline"
+                 min="5" max="300" step="1" value="60" required>
+        </label>
+        <button type="submit" class="btn btn-primary" id="start-btn">开始试改</button>
+      </form>
+      <p class="hint" id="limits-hint"></p>
+    </section>
+
+    <section class="card trial-card" id="trial-card" hidden>
+      <div class="trial-head">
+        <h2>进行中的试改</h2>
+        <span class="pill pill-trial" id="trial-pill">试改中</span>
+      </div>
+      <div class="countdown-row">
+        <div class="countdown" id="countdown">--</div>
+        <div class="countdown-meta">
+          <span>剩余确认时间</span>
+          <code id="trial-id">—</code>
+        </div>
+      </div>
+      <div class="meter"><div class="meter-fill" id="meter-fill"></div></div>
+      <dl class="kv compact">
+        <div><dt>候选目标</dt><dd><code id="trial-candidate">—</code></dd></div>
+        <div><dt>原目标</dt><dd><code id="trial-old">—</code></dd></div>
+      </dl>
+
+      <div class="probe-box">
+        <h3>经试改路径探测</h3>
+        <div class="probe-row">
+          <input type="text" id="probe-path" value="/"
+                 placeholder="/health" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-secondary" id="probe-btn">发起探测</button>
+        </div>
+        <p class="hint">
+          探测会请求本网关的 <code>/mgmt-trial/&lt;试改编号&gt;/probe</code>，由网关转发到本次候选目标。
+          只有本次试改、限时内完成的成功探测才能用于确认。
+        </p>
+        <div class="probe-result" id="probe-result" hidden>
+          <div class="probe-status-line">
+            <span class="pill" id="probe-ok-pill"></span>
+            <span id="probe-summary"></span>
+          </div>
+          <pre id="probe-body"></pre>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="confirm-btn" disabled>确认并保存</button>
+        <button type="button" class="btn btn-ghost" id="cancel-btn">取消试改</button>
+      </div>
+      <p class="hint" id="confirm-hint">确认前需要一次成功的试改探测。</p>
+    </section>
+
+    <section class="card business-card">
+      <h2>业务入口</h2>
+      <p class="hint">业务入口可独立修改，保存后立即生效。管理入口回退不会覆盖这里的改动。</p>
+      <form id="business-form" class="stack">
+        <label class="field">
+          <span>业务入口目标</span>
+          <input type="url" id="business-input" name="business"
+                 placeholder="http://mock-normal:8080" required
+                 autocomplete="off" spellcheck="false">
+        </label>
+        <button type="submit" class="btn btn-secondary" id="business-btn">保存业务入口</button>
+      </form>
+      <p class="hint" id="business-during-trial" hidden></p>
+    </section>
+
+    <section class="card history-card">
+      <h2>配置审计记录</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>事件</th><th>配置项</th><th>说明</th></tr>
+          </thead>
+          <tbody id="history-body">
+            <tr><td colspan="4" class="empty">暂无记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

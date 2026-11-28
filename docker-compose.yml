@@ -1,0 +1,69 @@
+services:
+  gateway:
+    build: .
+    image: mgmt-gateway-trial:local
+    container_name: mgmt-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      GATEWAY_DB: /data/gateway.db
+      DEFAULT_MANAGEMENT_TARGET: ${DEFAULT_MANAGEMENT_TARGET:-http://mock-normal:8080}
+      DEFAULT_BUSINESS_TARGET: ${DEFAULT_BUSINESS_TARGET:-http://mock-normal:8080}
+      DEADLINE_MIN_SECONDS: ${DEADLINE_MIN_SECONDS:-5}
+      DEADLINE_MAX_SECONDS: ${DEADLINE_MAX_SECONDS:-300}
+      PROBE_TIMEOUT_SECONDS: ${PROBE_TIMEOUT_SECONDS:-10}
+      FORWARD_TIMEOUT_SECONDS: ${FORWARD_TIMEOUT_SECONDS:-20}
+    volumes:
+      - gateway-data:/data
+    depends_on:
+      - mock-normal
+      - mock-slow
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mock-normal:
+    build: .
+    image: mgmt-gateway-trial:local
+    command: ["python", "mocks/app.py"]
+    environment:
+      MOCK_MODE: mock-normal
+      PORT: "8080"
+    expose:
+      - "8080"
+    restart: unless-stopped
+
+  mock-slow:
+    build: .
+    image: mgmt-gateway-trial:local
+    command: ["python", "mocks/app.py"]
+    environment:
+      MOCK_MODE: mock-slow
+      PORT: "8080"
+      MOCK_SLOW_SECONDS: "5"
+    expose:
+      - "8080"
+    restart: unless-stopped
+
+  # Deliberately no listener on 8080: connections to it are refused.
+  mock-unreachable:
+    build: .
+    image: mgmt-gateway-trial:local
+    command: ["python", "mocks/app.py"]
+    environment:
+      MOCK_MODE: mock-unreachable
+      PORT: "8081"
+    expose:
+      - "8080"
+    restart: unless-stopped
+
+volumes:
+  gateway-data:
