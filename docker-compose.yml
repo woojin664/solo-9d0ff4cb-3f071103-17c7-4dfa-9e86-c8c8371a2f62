@@ -12,12 +12,13 @@ services:
       DEADLINE_MIN_SECONDS: ${DEADLINE_MIN_SECONDS:-5}
       DEADLINE_MAX_SECONDS: ${DEADLINE_MAX_SECONDS:-300}
       PROBE_TIMEOUT_SECONDS: ${PROBE_TIMEOUT_SECONDS:-10}
-      FORWARD_TIMEOUT_SECONDS: ${FORWARD_TIMEOUT_SECONDS:-20}
+      FORWARD_TIMEOUT_SECONDS: ${FORWARD_TIMEOUT_SECONDS:-10}
     volumes:
       - gateway-data:/data
     depends_on:
       - mock-normal
       - mock-slow
+      - mock-faulty
     restart: unless-stopped
     healthcheck:
       test:
@@ -49,6 +50,22 @@ services:
       MOCK_MODE: mock-slow
       PORT: "8080"
       MOCK_SLOW_SECONDS: "5"
+    expose:
+      - "8080"
+    restart: unless-stopped
+
+  # Fault-injection upstream: truncated bodies, chunked cut-off, slow drip
+  # and complete 4xx/5xx answers.  Behaviour is chosen by request path, see
+  # mocks/app.py.
+  mock-faulty:
+    build: .
+    image: mgmt-gateway-trial:local
+    command: ["python", "mocks/app.py"]
+    environment:
+      MOCK_MODE: mock-faulty
+      PORT: "8080"
+      MOCK_SLOW_BYTES: "40"
+      MOCK_DRIP_INTERVAL: "0.5"
     expose:
       - "8080"
     restart: unless-stopped

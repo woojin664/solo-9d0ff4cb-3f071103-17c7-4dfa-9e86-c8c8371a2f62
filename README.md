@@ -22,6 +22,20 @@ docker compose up --build -d
 | 正常 | `http://mock-normal:8080` | 立即返回 200 |
 | 慢响应 | `http://mock-slow:8080` | 约 5 秒后返回 |
 | 不可达 | `http://mock-unreachable:8080` | 该端口无监听，连接被拒绝 |
+| 故障注入 | `http://mock-faulty:8080` | 按请求路径制造断流/半截错误页/分块截断/慢发 |
+
+`mock-faulty` 用路径选择故障类型，便于在浏览器或 curl 里经 `/app` 验证转发健壮性
+（先把业务目标保存为 `http://mock-faulty:8080`，再访问对应路径）：
+
+| 路径 | 上游行为 | 网关正确应答 |
+| --- | --- | --- |
+| `/truncated` | 200 + Content-Length，正文只发一半后断开 | 502 |
+| `/truncated-404` | 404 + Content-Length，错误页只发一半后断开 | 502（不是空正文 404） |
+| `/chunked-cut` | 200 + 分块传输，缺少结束块即断开 | 502 |
+| `/slow-drip` | 200 + Content-Length，每 0.5 秒发 1 字节、数据不停 | 到达转发时限即 502 |
+| `/not-found` | 完整规范的 404（含完整正文） | 原样 404 |
+| `/server-error` | 完整规范的 500（含完整正文） | 原样 500 |
+| 其他路径 | 普通 200 | 原样 200 |
 
 在网页“发起试改”里点预置按钮即可填入地址。确认时限默认 60 秒，可通过
 `DEADLINE_MIN_SECONDS` / `DEADLINE_MAX_SECONDS` 调整范围。
@@ -81,6 +95,13 @@ curl -s 'localhost:8000/api/history?limit=20'
   探测路径只能是相对路径，防止绕过候选目标。
 - 探测与转发都不自动跟随上游 3xx，真实应答（含 4xx/5xx）原样返回；只有 2xx/3xx
   才算探测成功。
+- **上游正文完整性与转发时限**（`gateway/forwarding.py`）：收到上游响应头后开始
+  计时，整份正文必须在 `FORWARD_TIMEOUT_SECONDS` 内收完。实现用单调时钟维护总
+  截止时间并在每次底层读取前校验，同时把 socket 空闲超时收紧为剩余预算——因此
+  上游即使持续不断地慢速发小字节，也无法靠“每次读都有数据”无限续命。声明的
+  Content-Length 未收齐、分块响应缺少结束零块、或正文超过总时限，都会停止读取、
+  关闭本次上游连接并返回 502（不会把半截正文或空正文的错误状态透传出去）；完整
+  应答（含 4xx/5xx）按原状态码和正文转发。
 - 每次试改开始、探测、确认、超时、取消、重启丢弃都会写审计记录。
 
 ## 本地开发与自测
@@ -88,13 +109,15 @@ curl -s 'localhost:8000/api/history?limit=20'
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest -q                       # 35 个自测
+pytest -q                       # 44 个自测
 python wsgi.py                  # 开发时直接跑（默认 :8000，数据库 /data）
 ```
 
 自测使用真实的 Flask 应用、真实 SQLite 文件和本地真实 HTTP 上游，没有 mock
 转发路径；覆盖正常确认、失败/500/超时探测、单笔试改、超时回退、进程重启回退、
-晚到探测隔离、业务改动保留、网关路由、输入校验、单实例锁。
+晚到探测隔离、业务改动保留、网关路由、输入校验、单实例锁，以及上游正文完整性：
+Content-Length 截断、半截 404、分块缺结束块、持续慢发触发正文总时限、完整
+4xx/5xx 原样转发（故障上游用裸 socket 精确控制字节流，见 `tests/helpers.py`）。
 
 ## 配置项
 
@@ -107,7 +130,7 @@ python wsgi.py                  # 开发时直接跑（默认 :8000，数据库 
 | `DEADLINE_MIN_SECONDS` | `5` | 确认时限下限 |
 | `DEADLINE_MAX_SECONDS` | `300` | 确认时限上限 |
 | `PROBE_TIMEOUT_SECONDS` | `10` | 单次探测超时 |
-| `FORWARD_TIMEOUT_SECONDS` | `20` | 转发请求超时 |
+| `FORWARD_TIMEOUT_SECONDS` | `10`（compose 内默认） | 转发请求超时；响应头到达后，整份正文也必须在该秒数内收完 |
 
 ## 目录
 
@@ -120,7 +143,7 @@ gateway/
   validation.py      输入校验
   instance_lock.py   单进程锁
   templates/panel.html, static/
-mocks/app.py         预置正常/慢/不可达上游
+mocks/app.py         预置正常/慢/不可达/故障注入上游（后者按路径制造断流等）
 tests/               自测
 docker-compose.yml   gateway + 三个预置上游
 ```
@@ -128,8 +151,10 @@ docker-compose.yml   gateway + 三个预置上游
 ## 已知限制与余项
 
 - **本环境没有 Docker**，`docker compose up --build` 与镜像构建未在本机实测；
-  compose 文件经过 YAML 结构校验，但请在有 Docker 的机器上跑一次
-  `docker compose up --build`。
+  compose 文件经过 YAML 结构校验。改动已用与容器内一致的 gunicorn +
+  `mocks/app.py` 真实上游做端到端验证（正常下载、断流、半截 404、分块截断、
+  慢发超时、完整 4xx/5xx 透传），但请在有 Docker 的机器上再跑一次
+  `docker compose up --build`，然后在浏览器经 `/app` 访问上表里的故障路径复核。
 - 试改状态在单进程内存中，不支持多副本/多 worker 横向扩展（设计如此，且有
   启动锁保护）。
 - 网页没有身份认证，定位为“本地值班台”，不要直接暴露到公网；生产使用应在

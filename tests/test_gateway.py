@@ -15,7 +15,7 @@ import pytest
 from gateway.app import create_app
 from gateway.config_store import ConfigStore
 from gateway.trial import BUSINESS_KEY, MANAGEMENT_KEY
-from tests.helpers import MockServer
+from tests.helpers import MockServer, RawFaultyServer
 
 
 def free_port() -> int:
@@ -336,6 +336,95 @@ def test_gateway_reports_unreachable_upstream(client, upstreams):
     response = client.get("/app/ping")
     assert response.status_code == 502
     assert response.get_json()["error"] == "upstream_unreachable"
+
+
+# --------------------------------------------------- upstream body integrity
+
+
+def _point_business_at(client, target: str) -> None:
+    saved = client.post("/api/config/business", json={"target": target})
+    assert saved.status_code == 200, saved.get_json()
+
+
+def test_app_forwards_complete_answer_including_error_status(client, upstreams):
+    # A complete 4xx answer keeps its real status and full body.
+    with RawFaultyServer("complete-404") as faulty:
+        _point_business_at(client, faulty.url)
+        response = client.get("/app/missing")
+        assert response.status_code == 404
+        assert response.data == b'{"detail":"full 404 body"}'
+        assert response.headers["X-Gateway-Route"] == "business"
+
+    # A complete 5xx answer is relayed as-is too.
+    _point_business_at(client, upstreams["fail"])
+    response = client.get("/app/ping")
+    assert response.status_code == 500
+    assert response.get_json()["mock"] == "fail"
+
+
+def test_app_truncated_content_length_becomes_502(client):
+    with RawFaultyServer("truncated") as faulty:
+        _point_business_at(client, faulty.url)
+        response = client.get("/app/truncated")
+    assert response.status_code == 502
+    assert response.get_json()["error"] == "upstream_unreachable"
+    # The half-sent payload (20 x-bytes) must never be forwarded as an answer.
+    assert b"xxxxxxxxxxxxxxxxxxxx" not in response.data
+
+
+def test_app_half_sent_404_becomes_502_not_empty_404(client):
+    with RawFaultyServer("truncated-404") as faulty:
+        _point_business_at(client, faulty.url)
+        response = client.get("/app/truncated-404")
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "upstream_unreachable"
+    assert "协议错误" in body["detail"]
+
+
+def test_app_chunked_response_without_terminator_becomes_502(client):
+    with RawFaultyServer("chunked-cut") as faulty:
+        _point_business_at(client, faulty.url)
+        response = client.get("/app/chunked-cut")
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "upstream_unreachable"
+    assert b"hello" not in response.data
+
+
+def test_app_slow_drip_hits_overall_body_deadline(client):
+    # Data keeps arriving (one byte every 0.2 s) so a per-read timeout would
+    # never fire; the overall body deadline must still end the request at the
+    # configured FORWARD_TIMEOUT_SECONDS.
+    with RawFaultyServer("slow-drip", drip_interval=0.2) as faulty:
+        _point_business_at(client, faulty.url)
+        started = time.monotonic()
+        response = client.get("/app/slow-drip")
+        elapsed = time.monotonic() - started
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "upstream_unreachable"
+    assert "超时" in body["detail"]
+    # Must give up at the ~5 s forward timeout, not after the full 6 s drip.
+    assert elapsed < 5.8, elapsed
+
+
+def test_app_complete_body_before_deadline_is_forwarded_intact(client):
+    # A body delivered in several chunks but fully within the timeout is fine.
+    with MockServer("normal") as normal:
+        _point_business_at(client, normal.url)
+        response = client.get("/app/ping")
+    assert response.status_code == 200
+    assert response.get_json()["mock"] == "normal"
+
+
+def test_management_route_also_enforces_body_integrity(client, upstreams):
+    # The fix lives in the shared forwarding helper, so /mgmt gets it too.
+    with RawFaultyServer("truncated") as faulty:
+        trial = start_trial(client, faulty.url, deadline=30)
+        response = client.get("/mgmt/truncated")
+        assert response.status_code == 502
+        client.post(f"/api/trials/{trial['id']}/cancel")
 
 
 # ---------------------------------------------------------------- validation
